@@ -1,17 +1,22 @@
 // frontend/src/components/FileExplorerView.tsx
 'use client';
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { useToast } from '@/context/ToastContext';
 import {
   Folder,
   FolderOpen,
+  FolderPlus,
   FileText,
   FileCode,
   FileArchive,
   File as FileIcon,
+  FilePlus,
   Download,
+  Upload,
+  Pencil,
+  Trash2,
   Eye,
   ArrowUp,
   ChevronRight,
@@ -34,6 +39,7 @@ import {
   Code,
   AlignLeft,
 } from 'lucide-react';
+import ConfirmDeleteModal from '@/components/ConfirmDeleteModal';
 
 export interface FileEntry {
   name: string;
@@ -71,14 +77,29 @@ interface QuickBookmark {
 type PreviewFormat = 'image' | 'pdf' | 'markdown' | 'csv' | 'code' | 'text' | 'binary';
 
 const QUICK_BOOKMARKS: QuickBookmark[] = [
-  { label: 'Host Root', path: '/', description: 'Root filesystem mount' },
-  { label: 'System Logs', path: '/var/log', description: 'OS & service journal/logs' },
-  { label: 'Configurations', path: '/etc', description: 'System configuration files' },
-  { label: 'Systemd Units', path: '/etc/systemd/system', description: 'Service unit definitions' },
-  { label: 'User Homes', path: '/home', description: 'Host user directories' },
-  { label: 'Applications', path: '/opt', description: 'Installed operational packages' },
-  { label: 'Temp Space', path: '/tmp', description: 'Volatile scratch workspace' },
+  { label: 'User Homes', path: '/home', description: 'Host user directories (Writeable)' },
+  { label: 'Applications', path: '/opt', description: 'Installed operational packages (Writeable)' },
+  { label: 'Temp Space', path: '/tmp', description: 'Volatile scratch workspace (Writeable)' },
+  { label: 'System Logs', path: '/var/log', description: 'OS & service journal/logs (Read-Only)' },
+  { label: 'Host Root', path: '/', description: 'Safe zones root overview' },
 ];
+
+function isWriteableZone(path: string): boolean {
+  const clean = path.replace(/\/+$/, '') || '/';
+  return (
+    clean === '/home' ||
+    clean.startsWith('/home/') ||
+    clean === '/tmp' ||
+    clean.startsWith('/tmp/') ||
+    clean === '/opt' ||
+    clean.startsWith('/opt/')
+  );
+}
+
+function isProtectedRoot(path: string): boolean {
+  const clean = path.replace(/\/+$/, '') || '/';
+  return ['/', '/home', '/tmp', '/opt', '/var', '/var/log'].includes(clean);
+}
 
 const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'svg', 'webp', 'ico', 'bmp']);
 const CODE_EXTENSIONS = new Set([
@@ -287,12 +308,29 @@ export default function FileExplorerView() {
   const { authFetch, user } = useAuth();
   const toast = useToast();
 
-  const [currentPath, setCurrentPath] = useState<string>('/');
-  const [pathInput, setPathInput] = useState<string>('/');
+  const [currentPath, setCurrentPath] = useState<string>('/home');
+  const [pathInput, setPathInput] = useState<string>('/home');
   const [entries, setEntries] = useState<FileEntry[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
   const [searchFilter, setSearchFilter] = useState<string>('');
+
+  // File Mutation States
+  const [createModalOpen, setCreateModalOpen] = useState<boolean>(false);
+  const [createItemType, setCreateItemType] = useState<'file' | 'folder'>('file');
+  const [createItemName, setCreateItemName] = useState<string>('');
+  const [createSubmitting, setCreateSubmitting] = useState<boolean>(false);
+
+  const [renameModalOpen, setRenameModalOpen] = useState<boolean>(false);
+  const [renameItem, setRenameItem] = useState<FileEntry | null>(null);
+  const [renameNewName, setRenameNewName] = useState<string>('');
+  const [renameSubmitting, setRenameSubmitting] = useState<boolean>(false);
+
+  const [deleteModalOpen, setDeleteModalOpen] = useState<boolean>(false);
+  const [deleteItem, setDeleteItem] = useState<FileEntry | null>(null);
+
+  const [uploading, setUploading] = useState<boolean>(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Multi-Format Preview Modal State
   const [previewOpen, setPreviewOpen] = useState<boolean>(false);
@@ -501,6 +539,163 @@ export default function FileExplorerView() {
     toast.success('Copied file content to clipboard');
   };
 
+  // Create File or Folder
+  const handleCreateItem = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = createItemName.trim();
+    if (!trimmed) {
+      toast.error('Item name cannot be empty');
+      return;
+    }
+    if (trimmed.includes('/') || trimmed.includes('\\')) {
+      toast.error('Item name cannot contain path separators');
+      return;
+    }
+
+    setCreateSubmitting(true);
+    try {
+      const res = await authFetch('/api/fs/create', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          parentPath: currentPath,
+          name: trimmed,
+          isDir: createItemType === 'folder',
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to create item');
+      }
+      toast.success(`Created ${createItemType} "${trimmed}"`);
+      setCreateModalOpen(false);
+      setCreateItemName('');
+      fetchDirectory(currentPath);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Create failed';
+      toast.error(msg);
+    } finally {
+      setCreateSubmitting(false);
+    }
+  };
+
+  // Upload File
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    if (file.size > 50 * 1024 * 1024) {
+      toast.error('File size exceeds the 50MB limit');
+      if (fileInputRef.current) fileInputRef.current.value = '';
+      return;
+    }
+
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('targetDir', currentPath);
+
+    setUploading(true);
+    try {
+      const res = await authFetch('/api/fs/upload', {
+        method: 'POST',
+        body: formData,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to upload file');
+      }
+      toast.success(`Uploaded ${file.name} successfully`);
+      fetchDirectory(currentPath);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Upload failed';
+      toast.error(msg);
+    } finally {
+      setUploading(false);
+      if (fileInputRef.current) {
+        fileInputRef.current.value = '';
+      }
+    }
+  };
+
+  // Open Rename Modal
+  const handleOpenRename = (entry: FileEntry) => {
+    setRenameItem(entry);
+    setRenameNewName(entry.name);
+    setRenameModalOpen(true);
+  };
+
+  // Submit Rename
+  const handleRenameSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!renameItem) return;
+    const trimmed = renameNewName.trim();
+    if (!trimmed) {
+      toast.error('New name cannot be empty');
+      return;
+    }
+    if (trimmed === renameItem.name) {
+      setRenameModalOpen(false);
+      return;
+    }
+    if (trimmed.includes('/') || trimmed.includes('\\')) {
+      toast.error('Item name cannot contain path separators');
+      return;
+    }
+
+    setRenameSubmitting(true);
+    try {
+      const res = await authFetch('/api/fs/rename', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          oldPath: renameItem.path,
+          newName: trimmed,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to rename item');
+      }
+      toast.success(`Renamed to "${trimmed}"`);
+      setRenameModalOpen(false);
+      setRenameItem(null);
+      fetchDirectory(currentPath);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Rename failed';
+      toast.error(msg);
+    } finally {
+      setRenameSubmitting(false);
+    }
+  };
+
+  // Open Delete Modal
+  const handleOpenDelete = (entry: FileEntry) => {
+    setDeleteItem(entry);
+    setDeleteModalOpen(true);
+  };
+
+  // Confirm Delete
+  const handleConfirmDelete = async () => {
+    if (!deleteItem) return;
+    try {
+      const query = encodeURIComponent(deleteItem.path);
+      const res = await authFetch(`/api/fs/delete?path=${query}&recursive=true`, {
+        method: 'DELETE',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Failed to delete item');
+      }
+      toast.success(`Deleted ${deleteItem.name} permanently`);
+      setDeleteItem(null);
+      setDeleteModalOpen(false);
+      fetchDirectory(currentPath);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Delete failed';
+      toast.error(msg);
+    }
+  };
+
   // Breadcrumbs Generator
   const breadcrumbs = useMemo(() => {
     const parts = currentPath.split('/').filter(Boolean);
@@ -582,8 +777,8 @@ export default function FileExplorerView() {
           <div>
             <div className="flex items-center gap-2">
               <span className="font-semibold text-white">Host Filesystem Mount</span>
-              <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                READ-ONLY (:ro)
+              <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/10 text-amber-400 border border-amber-500/20">
+                READ-WRITE (:rw)
               </span>
             </div>
             <p className="text-[11px] text-slate-400 font-mono">
@@ -595,11 +790,11 @@ export default function FileExplorerView() {
         <div className="flex items-center gap-2 text-[11px] font-mono">
           <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#141B2D] border border-[#1E2640] text-slate-300">
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-            Traversal Guard: <strong className="text-emerald-400">ACTIVE</strong>
+            Safe Zones: <strong className="text-emerald-400">/home, /tmp, /opt</strong>
           </span>
           <span className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#141B2D] border border-[#1E2640] text-slate-300">
             <Lock className="w-3.5 h-3.5 text-amber-400" />
-            Sensitive Masking: <strong className="text-amber-400">ENFORCED</strong>
+            OS Shield: <strong className="text-amber-400">ACTIVE</strong>
           </span>
         </div>
       </div>
@@ -750,6 +945,73 @@ export default function FileExplorerView() {
                 />
               </div>
             </div>
+
+            {/* Host File Operations Action Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#1E2640]/60">
+              <div className="flex items-center gap-2">
+                {isWriteableZone(currentPath) ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCreateItemType('folder');
+                        setCreateItemName('');
+                        setCreateModalOpen(true);
+                      }}
+                      className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-indigo-600/20 hover:bg-indigo-600/30 text-indigo-300 border border-indigo-500/30 text-xs font-mono transition cursor-pointer"
+                    >
+                      <FolderPlus className="w-3.5 h-3.5" />
+                      <span>New Folder</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCreateItemType('file');
+                        setCreateItemName('');
+                        setCreateModalOpen(true);
+                      }}
+                      className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#141B2D] hover:bg-[#1E2640] text-slate-200 border border-[#1E2640] text-xs font-mono transition cursor-pointer"
+                    >
+                      <FilePlus className="w-3.5 h-3.5 text-slate-400" />
+                      <span>New File</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      disabled={uploading}
+                      className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 text-emerald-300 border border-emerald-500/30 text-xs font-mono transition cursor-pointer disabled:opacity-50"
+                    >
+                      {uploading ? (
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin text-emerald-400" />
+                      ) : (
+                        <Upload className="w-3.5 h-3.5" />
+                      )}
+                      <span>{uploading ? 'Uploading...' : 'Upload File'}</span>
+                    </button>
+                    <input
+                      type="file"
+                      ref={fileInputRef}
+                      onChange={handleFileUpload}
+                      className="hidden"
+                    />
+                  </>
+                ) : (
+                  <div className="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#141B2D] border border-[#1E2640] text-slate-400 text-[11px] font-mono">
+                    <Lock className="w-3 h-3 text-amber-400" />
+                    <span>Read-Only Safe Zone</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="text-[11px] font-mono text-slate-400">
+                Zone:{' '}
+                <span className={isWriteableZone(currentPath) ? 'text-emerald-400 font-bold' : 'text-amber-400 font-bold'}>
+                  {isWriteableZone(currentPath) ? 'WRITEABLE' : 'READ-ONLY'}
+                </span>
+              </div>
+            </div>
           </div>
 
           {/* Error Message */}
@@ -886,6 +1148,28 @@ export default function FileExplorerView() {
                                   ) : (
                                     <Download className="w-3.5 h-3.5" />
                                   )}
+                                </button>
+                              </>
+                            )}
+
+                            {/* Safe Zone Mutation Actions: Rename & Delete */}
+                            {isWriteableZone(entry.path) && !isProtectedRoot(entry.path) && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenRename(entry)}
+                                  className="p-1 rounded bg-[#1E2640] hover:bg-amber-600 hover:text-white text-slate-300 transition cursor-pointer"
+                                  title={`Rename ${entry.isDir ? 'directory' : 'file'}`}
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenDelete(entry)}
+                                  className="p-1 rounded bg-[#1E2640] hover:bg-rose-600 hover:text-white text-slate-300 transition cursor-pointer"
+                                  title={`Delete ${entry.isDir ? 'directory' : 'file'}`}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
                                 </button>
                               </>
                             )}
@@ -1244,6 +1528,161 @@ export default function FileExplorerView() {
           </div>
         </div>
       )}
+
+      {/* Create Item Modal */}
+      {createModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-150">
+          <div className="bg-[#0D111D] border border-[#1E2640] rounded-xl w-full max-w-md p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[#1E2640] pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-lg bg-indigo-500/10 border border-indigo-500/20 text-indigo-400">
+                  {createItemType === 'folder' ? (
+                    <FolderPlus className="w-4 h-4" />
+                  ) : (
+                    <FilePlus className="w-4 h-4" />
+                  )}
+                </div>
+                <div>
+                  <h3 className="font-bold text-sm text-white">
+                    Create New {createItemType === 'folder' ? 'Folder' : 'File'}
+                  </h3>
+                  <p className="text-[10px] font-mono text-slate-400 truncate max-w-xs">
+                    in {currentPath}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCreateModalOpen(false)}
+                className="p-1 rounded text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateItem} className="space-y-4">
+              <div>
+                <label className="block text-[11px] font-mono uppercase text-slate-400 mb-1.5">
+                  {createItemType === 'folder' ? 'Directory Name' : 'File Name'}
+                </label>
+                <input
+                  type="text"
+                  required
+                  autoFocus
+                  value={createItemName}
+                  onChange={(e) => setCreateItemName(e.target.value)}
+                  placeholder={createItemType === 'folder' ? 'e.g. logs_archive' : 'e.g. config.json'}
+                  className="w-full bg-[#141B2D] border border-[#1E2640] rounded-lg px-3 py-2 text-xs font-mono text-white placeholder-slate-500 focus:outline-none focus:border-indigo-500"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setCreateModalOpen(false)}
+                  className="px-3 py-1.5 rounded-lg text-xs font-mono text-slate-400 hover:text-white hover:bg-[#1E2640] transition cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={createSubmitting || !createItemName.trim()}
+                  className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white font-mono text-xs font-semibold transition disabled:opacity-50 cursor-pointer"
+                >
+                  {createSubmitting ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Check className="w-3.5 h-3.5" />
+                  )}
+                  <span>Create</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Rename Item Modal */}
+      {renameModalOpen && renameItem && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-150">
+          <div className="bg-[#0D111D] border border-[#1E2640] rounded-xl w-full max-w-md p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between border-b border-[#1E2640] pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-400">
+                  <Pencil className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="font-bold text-sm text-white">
+                    Rename {renameItem.isDir ? 'Directory' : 'File'}
+                  </h3>
+                  <p className="text-[10px] font-mono text-slate-400 truncate max-w-xs">
+                    {renameItem.path}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRenameModalOpen(false)}
+                className="p-1 rounded text-slate-400 hover:text-white cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleRenameSubmit} className="space-y-4">
+              <div>
+                <label className="block text-[11px] font-mono uppercase text-slate-400 mb-1.5">
+                  New Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  autoFocus
+                  value={renameNewName}
+                  onChange={(e) => setRenameNewName(e.target.value)}
+                  className="w-full bg-[#141B2D] border border-[#1E2640] rounded-lg px-3 py-2 text-xs font-mono text-white placeholder-slate-500 focus:outline-none focus:border-amber-500"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setRenameModalOpen(false)}
+                  className="px-3 py-1.5 rounded-lg text-xs font-mono text-slate-400 hover:text-white hover:bg-[#1E2640] transition cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={renameSubmitting || !renameNewName.trim()}
+                  className="flex items-center gap-1.5 px-4 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-mono text-xs font-semibold transition disabled:opacity-50 cursor-pointer"
+                >
+                  {renameSubmitting ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Check className="w-3.5 h-3.5" />
+                  )}
+                  <span>Rename</span>
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Delete Modal */}
+      <ConfirmDeleteModal
+        isOpen={deleteModalOpen}
+        onClose={() => setDeleteModalOpen(false)}
+        onConfirm={handleConfirmDelete}
+        title={`Delete ${deleteItem?.isDir ? 'Directory' : 'File'}`}
+        description={`Are you sure you want to permanently delete "${deleteItem?.path}"? ${
+          deleteItem?.isDir
+            ? 'All files and sub-directories inside it will be permanently destroyed.'
+            : 'This file will be permanently removed from the host filesystem.'
+        } This action cannot be undone.`}
+        confirmText="Delete Permanent"
+      />
     </div>
   );
 }

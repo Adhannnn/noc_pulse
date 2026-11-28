@@ -2,8 +2,10 @@ package api
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"mime"
 	"net/http"
 	"os"
@@ -117,6 +119,33 @@ func (h *FSHandler) isSensitivePath(logicalPath string) bool {
 	return false
 }
 
+// isAllowedDirectory checks whether a logical path is within permitted browsing safe zones
+func (h *FSHandler) isAllowedDirectory(logicalPath string) bool {
+	if logicalPath == "/" {
+		return true
+	}
+	clean := path.Clean(logicalPath)
+	safePrefixes := []string{"/home", "/tmp", "/opt", "/var/log", "/var"}
+	for _, p := range safePrefixes {
+		if clean == p || strings.HasPrefix(clean, p+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// isWriteableSafeZone verifies whether a path is in a safe mutation zone (/home, /tmp, /opt)
+func (h *FSHandler) isWriteableSafeZone(logicalPath string) bool {
+	clean := path.Clean(logicalPath)
+	writeablePrefixes := []string{"/home", "/tmp", "/opt"}
+	for _, p := range writeablePrefixes {
+		if clean == p || strings.HasPrefix(clean, p+"/") {
+			return true
+		}
+	}
+	return false
+}
+
 // ExploreDirectory lists folder contents with metadata and UNIX permissions
 func (h *FSHandler) ExploreDirectory(w http.ResponseWriter, r *http.Request) {
 	claims := auth.GetClaims(r.Context())
@@ -133,6 +162,11 @@ func (h *FSHandler) ExploreDirectory(w http.ResponseWriter, r *http.Request) {
 	cleanLogical, cleanPhysical, err := h.resolveHostPath(requestedPath)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+
+	if !h.isAllowedDirectory(cleanLogical) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Access restricted: Directory is outside safe browsing zones (/home, /tmp, /opt, /var/log)"})
 		return
 	}
 
@@ -155,6 +189,26 @@ func (h *FSHandler) ExploreDirectory(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("Failed to read directory: %v", err)})
 		return
+	}
+
+	// Filter root and /var to only reveal safe entries
+	if cleanLogical == "/" {
+		var filtered []os.DirEntry
+		for _, e := range entries {
+			name := e.Name()
+			if name == "home" || name == "tmp" || name == "opt" || name == "var" {
+				filtered = append(filtered, e)
+			}
+		}
+		entries = filtered
+	} else if cleanLogical == "/var" {
+		var filtered []os.DirEntry
+		for _, e := range entries {
+			if e.Name() == "log" {
+				filtered = append(filtered, e)
+			}
+		}
+		entries = filtered
 	}
 
 	parentPath := path.Dir(cleanLogical)
@@ -235,6 +289,11 @@ func (h *FSHandler) ReadFileContent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !h.isAllowedDirectory(cleanLogical) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Access restricted: File is located in a shielded system directory"})
+		return
+	}
+
 	if h.isSensitivePath(cleanLogical) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Access to sensitive system credential or key file is restricted"})
 		return
@@ -312,6 +371,11 @@ func (h *FSHandler) DownloadFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !h.isAllowedDirectory(cleanLogical) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Access restricted: File is located in a shielded system directory"})
+		return
+	}
+
 	if h.isSensitivePath(cleanLogical) {
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Access to sensitive system credential or key file is restricted"})
 		return
@@ -361,6 +425,11 @@ func (h *FSHandler) StreamRawFile(w http.ResponseWriter, r *http.Request) {
 	cleanLogical, cleanPhysical, err := h.resolveHostPath(requestedPath)
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+
+	if !h.isAllowedDirectory(cleanLogical) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Access restricted: File is located in a shielded system directory"})
 		return
 	}
 
@@ -434,4 +503,306 @@ func isBinaryContent(b []byte) bool {
 		checkLen = 512
 	}
 	return bytes.IndexByte(b[:checkLen], 0) != -1
+}
+
+type CreateItemRequest struct {
+	ParentPath string `json:"parentPath"`
+	Name       string `json:"name"`
+	IsDir      bool   `json:"isDir"`
+}
+
+// CreateItem creates a new file or directory within safe directories (/home, /tmp, /opt)
+func (h *FSHandler) CreateItem(w http.ResponseWriter, r *http.Request) {
+	claims := auth.GetClaims(r.Context())
+	if claims == nil || claims.Role != models.RoleAdmin {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Admin privilege required for host filesystem access"})
+		return
+	}
+
+	var req CreateItemRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid request body"})
+		return
+	}
+
+	trimmedName := strings.TrimSpace(req.Name)
+	if trimmedName == "" || strings.Contains(trimmedName, "/") || strings.Contains(trimmedName, "\\") || strings.Contains(trimmedName, "..") {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid item name"})
+		return
+	}
+
+	fullLogical := path.Join(req.ParentPath, trimmedName)
+	cleanLogical, cleanPhysical, err := h.resolveHostPath(fullLogical)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+
+	if !h.isWriteableSafeZone(cleanLogical) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Item creation is only permitted within safe directories (/home, /tmp, /opt)"})
+		return
+	}
+
+	if h.isSensitivePath(cleanLogical) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Creation of sensitive key or credential file is restricted"})
+		return
+	}
+
+	if _, err := os.Stat(cleanPhysical); err == nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "An item with this name already exists"})
+		return
+	}
+
+	if req.IsDir {
+		if err := os.MkdirAll(cleanPhysical, 0755); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("Failed to create directory: %v", err)})
+			return
+		}
+	} else {
+		f, err := os.OpenFile(cleanPhysical, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0644)
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("Failed to create file: %v", err)})
+			return
+		}
+		f.Close()
+	}
+
+	log.Printf("[AUDIT FS_CREATE] User=%s Path=%s IsDir=%v", claims.Email, cleanLogical, req.IsDir)
+	writeJSON(w, http.StatusCreated, map[string]any{
+		"success": true,
+		"path":    cleanLogical,
+		"name":    trimmedName,
+		"isDir":   req.IsDir,
+	})
+}
+
+// UploadFile handles multipart file uploads directly to host filesystem safe directories
+func (h *FSHandler) UploadFile(w http.ResponseWriter, r *http.Request) {
+	claims := auth.GetClaims(r.Context())
+	if claims == nil || claims.Role != models.RoleAdmin {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Admin privilege required for host filesystem access"})
+		return
+	}
+
+	r.Body = http.MaxBytesReader(w, r.Body, 50*1024*1024)
+	if err := r.ParseMultipartForm(50 * 1024 * 1024); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "File size exceeds 50MB upload limit"})
+		return
+	}
+
+	parentPath := strings.TrimSpace(r.FormValue("parentPath"))
+	if parentPath == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "parentPath parameter is required"})
+		return
+	}
+
+	file, header, err := r.FormFile("file")
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "No file uploaded"})
+		return
+	}
+	defer file.Close()
+
+	cleanName := filepath.Base(header.Filename)
+	if cleanName == "" || cleanName == "." || cleanName == ".." {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid filename"})
+		return
+	}
+
+	fullLogical := path.Join(parentPath, cleanName)
+	cleanLogical, cleanPhysical, err := h.resolveHostPath(fullLogical)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+
+	if !h.isWriteableSafeZone(cleanLogical) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "File upload is only permitted within safe directories (/home, /tmp, /opt)"})
+		return
+	}
+
+	if h.isSensitivePath(cleanLogical) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Uploading sensitive system credentials is prohibited"})
+		return
+	}
+
+	dst, err := os.OpenFile(cleanPhysical, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("Failed to save file: %v", err)})
+		return
+	}
+	defer dst.Close()
+
+	written, err := io.Copy(dst, file)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("Failed to write file stream: %v", err)})
+		return
+	}
+
+	log.Printf("[AUDIT FS_UPLOAD] User=%s Path=%s Size=%d", claims.Email, cleanLogical, written)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success": true,
+		"path":    cleanLogical,
+		"name":    cleanName,
+		"size":    written,
+	})
+}
+
+type RenameItemRequest struct {
+	OldPath string `json:"oldPath"`
+	NewName string `json:"newName"`
+}
+
+// RenameItem renames an existing file or directory within safe directories
+func (h *FSHandler) RenameItem(w http.ResponseWriter, r *http.Request) {
+	claims := auth.GetClaims(r.Context())
+	if claims == nil || claims.Role != models.RoleAdmin {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Admin privilege required for host filesystem access"})
+		return
+	}
+
+	var req RenameItemRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid request body"})
+		return
+	}
+
+	trimmedNewName := strings.TrimSpace(req.NewName)
+	if trimmedNewName == "" || strings.Contains(trimmedNewName, "/") || strings.Contains(trimmedNewName, "\\") || strings.Contains(trimmedNewName, "..") {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Invalid new name"})
+		return
+	}
+
+	cleanOldLogical, cleanOldPhysical, err := h.resolveHostPath(req.OldPath)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+
+	if cleanOldLogical == "/" || cleanOldLogical == "/home" || cleanOldLogical == "/tmp" || cleanOldLogical == "/opt" || cleanOldLogical == "/var" || cleanOldLogical == "/var/log" {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Cannot rename primary safe zone root directories"})
+		return
+	}
+
+	if !h.isWriteableSafeZone(cleanOldLogical) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Renaming is only permitted within safe directories (/home, /tmp, /opt)"})
+		return
+	}
+
+	parentDir := path.Dir(cleanOldLogical)
+	cleanNewLogical, cleanNewPhysical, err := h.resolveHostPath(path.Join(parentDir, trimmedNewName))
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+
+	if !h.isWriteableSafeZone(cleanNewLogical) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Target rename path is outside safe directories"})
+		return
+	}
+
+	if h.isSensitivePath(cleanNewLogical) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Renaming to sensitive filename is restricted"})
+		return
+	}
+
+	if _, err := os.Stat(cleanNewPhysical); err == nil {
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "An item with the new name already exists"})
+		return
+	}
+
+	if err := os.Rename(cleanOldPhysical, cleanNewPhysical); err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("Failed to rename item: %v", err)})
+		return
+	}
+
+	log.Printf("[AUDIT FS_RENAME] User=%s Old=%s New=%s", claims.Email, cleanOldLogical, cleanNewLogical)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success": true,
+		"oldPath": cleanOldLogical,
+		"newPath": cleanNewLogical,
+		"name":    trimmedNewName,
+	})
+}
+
+type DeleteItemRequest struct {
+	Path      string `json:"path"`
+	Recursive bool   `json:"recursive"`
+}
+
+// DeleteItem removes a file or directory within safe directories
+func (h *FSHandler) DeleteItem(w http.ResponseWriter, r *http.Request) {
+	claims := auth.GetClaims(r.Context())
+	if claims == nil || claims.Role != models.RoleAdmin {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Admin privilege required for host filesystem access"})
+		return
+	}
+
+	targetPath := r.URL.Query().Get("path")
+	recursive := r.URL.Query().Get("recursive") == "true"
+
+	if targetPath == "" && r.Body != nil {
+		var req DeleteItemRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err == nil {
+			targetPath = req.Path
+			if req.Recursive {
+				recursive = true
+			}
+		}
+	}
+
+	if targetPath == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "path parameter is required"})
+		return
+	}
+
+	cleanLogical, cleanPhysical, err := h.resolveHostPath(targetPath)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+
+	if cleanLogical == "/" || cleanLogical == "/home" || cleanLogical == "/tmp" || cleanLogical == "/opt" || cleanLogical == "/var" || cleanLogical == "/var/log" {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Cannot delete primary root or safe zone root directories"})
+		return
+	}
+
+	if !h.isWriteableSafeZone(cleanLogical) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Deletion is strictly restricted to safe directories (/home, /tmp, /opt)"})
+		return
+	}
+
+	if h.isSensitivePath(cleanLogical) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Access to sensitive system file is restricted"})
+		return
+	}
+
+	fileInfo, err := os.Stat(cleanPhysical)
+	if err != nil {
+		if os.IsNotExist(err) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "Item not found"})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("Failed to inspect item: %v", err)})
+		return
+	}
+
+	if fileInfo.IsDir() && recursive {
+		if err := os.RemoveAll(cleanPhysical); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("Failed to recursively delete directory: %v", err)})
+			return
+		}
+	} else {
+		if err := os.Remove(cleanPhysical); err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("Failed to delete item: %v", err)})
+			return
+		}
+	}
+
+	log.Printf("[AUDIT FS_DELETE] User=%s Path=%s Recursive=%v", claims.Email, cleanLogical, recursive)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success":   true,
+		"deleted":   cleanLogical,
+		"recursive": recursive,
+	})
 }

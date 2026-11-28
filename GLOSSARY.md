@@ -31,3 +31,15 @@ _Avoid_: Universal viewer, generic file opener
 **Tabular CSV Renderer**:
 Client-side spreadsheet-like data grid that parses delimiter-separated logs and metrics into structured columns and rows.
 _Avoid_: Excel viewer, table generator
+
+**Safe Directory Scope**:
+Whitelisted subset of host directories (`/home`, `/tmp`, `/opt`, `/var/log`) exposed to operators, shielding OS system roots from exploration.
+_Avoid_: Chroot jail, hidden folders
+
+**Safe Zone Write Guard**:
+Backend validation layer ensuring file mutations (create, upload, rename, delete) can only occur inside designated safe directories.
+_Avoid_: Write permission, file lock
+
+**Tiered Deletion Confirmation**:
+Multi-step interactive safeguard requiring operator confirmation before permanently unlinking files or directories from host storage.
+_Avoid_: Delete dialog, popup warning
