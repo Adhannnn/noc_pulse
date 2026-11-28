@@ -108,3 +108,46 @@ func TestFSHandler_ReadFileContent_And_SensitiveMasking(t *testing.T) {
 		t.Errorf("Expected 403 Forbidden for /etc/shadow, got %d", shadowW.Code)
 	}
 }
+
+func TestFSHandler_StreamRawFile(t *testing.T) {
+	tempDir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(tempDir, "icon.svg"), []byte("<svg></svg>"), 0644)
+	_ = os.Mkdir(filepath.Join(tempDir, "etc"), 0755)
+	_ = os.WriteFile(filepath.Join(tempDir, "etc", "shadow"), []byte("secret"), 0600)
+
+	handler := NewFSHandler(tempDir)
+
+	// 1. Successful inline stream with dynamic MIME
+	req := httptest.NewRequest("GET", "/api/fs/raw?path=/icon.svg", nil).WithContext(createTestContext(models.RoleAdmin))
+	w := httptest.NewRecorder()
+	handler.StreamRawFile(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("Expected 200, got %d: %s", w.Code, w.Body.String())
+	}
+	if w.Header().Get("Content-Type") != "image/svg+xml" {
+		t.Errorf("Expected image/svg+xml, got %s", w.Header().Get("Content-Type"))
+	}
+	if w.Header().Get("Content-Disposition") != `inline; filename="icon.svg"` {
+		t.Errorf("Expected inline disposition, got %s", w.Header().Get("Content-Disposition"))
+	}
+	if w.Body.String() != "<svg></svg>" {
+		t.Errorf("Expected body <svg></svg>, got %s", w.Body.String())
+	}
+
+	// 2. Sensitive file blocked
+	sReq := httptest.NewRequest("GET", "/api/fs/raw?path=/etc/shadow", nil).WithContext(createTestContext(models.RoleAdmin))
+	sW := httptest.NewRecorder()
+	handler.StreamRawFile(sW, sReq)
+	if sW.Code != http.StatusForbidden {
+		t.Errorf("Expected 403 Forbidden, got %d", sW.Code)
+	}
+
+	// 3. Traversal blocked
+	tReq := httptest.NewRequest("GET", "/api/fs/raw?path=../../etc/passwd", nil).WithContext(createTestContext(models.RoleAdmin))
+	tW := httptest.NewRecorder()
+	handler.StreamRawFile(tW, tReq)
+	if tW.Code != http.StatusBadRequest {
+		t.Errorf("Expected 400 Bad Request for traversal, got %d", tW.Code)
+	}
+}

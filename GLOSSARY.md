@@ -19,3 +19,15 @@ _Avoid_: Jailbreak blocker, path cleaner
 **Sensitive File Masking**:
 Security mechanism that denies access or prevents in-browser preview of critical credentials, shadow files, or private keys.
 _Avoid_: File hiding, file censorship
+
+**Inline File Streaming**:
+Delivery of host files directly to the browser runtime with dynamic MIME headers and inline disposition for immediate rendering.
+_Avoid_: Direct download, raw dumping
+
+**Multi-Format Preview Engine**:
+Context-aware client presentation layer that selects the appropriate rendering view (image viewer, PDF viewer, rendered markdown, tabular CSV, or monospace code) based on detected file type.
+_Avoid_: Universal viewer, generic file opener
+
+**Tabular CSV Renderer**:
+Client-side spreadsheet-like data grid that parses delimiter-separated logs and metrics into structured columns and rows.
+_Avoid_: Excel viewer, table generator
