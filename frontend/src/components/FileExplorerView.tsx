@@ -914,7 +914,7 @@ export default function FileExplorerView() {
                 {previewFormat === 'csv' && <Table className="w-5 h-5 text-emerald-400 shrink-0" />}
                 {previewFormat === 'code' && <Code className="w-5 h-5 text-sky-400 shrink-0" />}
                 {previewFormat === 'text' && <FileText className="w-5 h-5 text-slate-400 shrink-0" />}
-                {previewFormat === 'binary' && <FileArchive className="w-5 h-5 text-amber-400 shrink-0" />}
+                {previewFormat === 'binary' && <FileIcon className="w-5 h-5 text-slate-400 shrink-0" />}
 
                 <div className="overflow-hidden min-w-0">
                   <div className="flex items-center gap-2">
@@ -922,7 +922,7 @@ export default function FileExplorerView() {
                       {previewData?.name || 'File Preview'}
                     </h3>
                     <span className="px-1.5 py-0.5 rounded text-[10px] font-mono uppercase bg-[#1E2640] text-slate-300 border border-[#283252]">
-                      {previewFormat}
+                      {previewFormat === 'binary' ? 'FILE' : previewFormat}
                     </span>
                   </div>
                   <span className="text-[11px] font-mono text-slate-400 truncate block">
@@ -1049,11 +1049,10 @@ export default function FileExplorerView() {
                   <button
                     type="button"
                     onClick={() => handleDownload(previewData)}
-                    className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-xs font-mono text-white transition cursor-pointer"
+                    className="p-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white transition cursor-pointer"
                     title="Download File"
                   >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Download</span>
+                    <Download className="w-4 h-4" />
                   </button>
                 )}
 
@@ -1189,15 +1188,14 @@ export default function FileExplorerView() {
                   </pre>
                 )
               ) : previewFormat === 'binary' ? (
-                /* Binary Fallback Prompt */
+                /* Fallback Prompt */
                 <div className="py-16 text-center space-y-4 max-w-md mx-auto">
-                  <div className="w-12 h-12 rounded-full bg-amber-500/10 border border-amber-500/20 text-amber-400 flex items-center justify-center mx-auto">
-                    <FileArchive className="w-6 h-6" />
+                  <div className="w-12 h-12 rounded-full bg-slate-500/10 border border-slate-500/20 text-slate-400 flex items-center justify-center mx-auto">
+                    <FileIcon className="w-6 h-6" />
                   </div>
-                  <h4 className="text-white font-bold text-sm">Binary Content Detected</h4>
+                  <h4 className="text-white font-bold text-sm">No Preview Available</h4>
                   <p className="text-slate-400 text-xs leading-relaxed">
-                    This file is a binary format ({formatBytes(previewData?.size || 0)}). In-browser preview
-                    is omitted to prevent rendering corruption. You can download the raw binary directly.
+                    In-browser preview is not available for this file format ({formatBytes(previewData?.size || 0)}). You can download the file directly.
                   </p>
                   {previewData && (
                     <button
@@ -1206,7 +1204,7 @@ export default function FileExplorerView() {
                       className="inline-flex items-center gap-2 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-semibold text-xs transition cursor-pointer"
                     >
                       <Download className="w-4 h-4" />
-                      <span>Download Binary ({formatBytes(previewData.size)})</span>
+                      <span>Download ({formatBytes(previewData.size)})</span>
                     </button>
                   )}
                 </div>
