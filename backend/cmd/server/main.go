@@ -180,6 +180,7 @@ func main() {
 		// Linux Host File Explorer
 		protected.Get("/api/fs/explore", fsHandler.ExploreDirectory)
 		protected.Get("/api/fs/read", fsHandler.ReadFileContent)
+		protected.Get("/api/fs/raw", fsHandler.StreamRawFile)
 		protected.Get("/api/fs/download", fsHandler.DownloadFile)
 	})
 

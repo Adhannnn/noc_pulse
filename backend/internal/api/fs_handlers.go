@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"os"
 	"path"
@@ -340,6 +341,89 @@ func (h *FSHandler) DownloadFile(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fileInfo.Name()))
 	w.Header().Set("Content-Type", "application/octet-stream")
+	http.ServeContent(w, r, fileInfo.Name(), fileInfo.ModTime(), file)
+}
+
+// StreamRawFile streams the requested file inline for in-browser media and document rendering
+func (h *FSHandler) StreamRawFile(w http.ResponseWriter, r *http.Request) {
+	claims := auth.GetClaims(r.Context())
+	if claims == nil || claims.Role != models.RoleAdmin {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Admin privilege required for host filesystem access"})
+		return
+	}
+
+	requestedPath := r.URL.Query().Get("path")
+	if requestedPath == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Path parameter is required"})
+		return
+	}
+
+	cleanLogical, cleanPhysical, err := h.resolveHostPath(requestedPath)
+	if err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+
+	if h.isSensitivePath(cleanLogical) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Access to sensitive system credential or key file is restricted"})
+		return
+	}
+
+	fileInfo, err := os.Stat(cleanPhysical)
+	if err != nil {
+		if os.IsNotExist(err) {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "File not found"})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("Failed to inspect file: %v", err)})
+		return
+	}
+
+	if fileInfo.IsDir() {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "Cannot stream a directory"})
+		return
+	}
+
+	const maxStreamBytes = 10 * 1024 * 1024 // 10MB limit for in-browser preview stream
+	if fileInfo.Size() > maxStreamBytes {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "File exceeds maximum preview stream limit (10MB). Please download instead."})
+		return
+	}
+
+	file, err := os.Open(cleanPhysical)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": fmt.Sprintf("Failed to open file: %v", err)})
+		return
+	}
+	defer file.Close()
+
+	ext := strings.ToLower(filepath.Ext(fileInfo.Name()))
+	contentType := mime.TypeByExtension(ext)
+	if contentType == "" {
+		switch ext {
+		case ".svg":
+			contentType = "image/svg+xml"
+		case ".json":
+			contentType = "application/json"
+		case ".md":
+			contentType = "text/markdown; charset=utf-8"
+		case ".csv":
+			contentType = "text/csv; charset=utf-8"
+		case ".tsv":
+			contentType = "text/tab-separated-values; charset=utf-8"
+		case ".log", ".conf", ".cfg", ".ini", ".service":
+			contentType = "text/plain; charset=utf-8"
+		default:
+			buf := make([]byte, 512)
+			n, _ := file.Read(buf)
+			contentType = http.DetectContentType(buf[:n])
+			file.Seek(0, io.SeekStart)
+		}
+	}
+
+	w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename=%q", fileInfo.Name()))
+	w.Header().Set("Content-Type", contentType)
+	w.Header().Set("Cache-Control", "private, max-age=60")
 	http.ServeContent(w, r, fileInfo.Name(), fileInfo.ModTime(), file)
 }
 
