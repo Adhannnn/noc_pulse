@@ -103,3 +103,10 @@ func (a *AuthService) Middleware(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
+
+func GetClaims(ctx context.Context) *Claims {
+	if val, ok := ctx.Value(UserContextKey).(*Claims); ok {
+		return val
+	}
+	return nil
+}

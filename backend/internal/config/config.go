@@ -12,6 +12,7 @@ type Config struct {
 	DatabaseURL       string
 	JWTSecret         string
 	HostTotalRamGB    int
+	HostRoot          string
 	DiscordWebhookURL string
 	TelegramBotToken  string
 	TelegramChatID    string
@@ -35,6 +36,7 @@ func LoadConfig() *Config {
 		DatabaseURL:       dbURL,
 		JWTSecret:         jwtSecret,
 		HostTotalRamGB:    ramGB,
+		HostRoot:          getEnv("HOST_ROOT", "/host/root"),
 		DiscordWebhookURL: getEnv("DISCORD_WEBHOOK_URL", ""),
 		TelegramBotToken:  getEnv("TELEGRAM_BOT_TOKEN", ""),
 		TelegramChatID:    getEnv("TELEGRAM_CHAT_ID", ""),
