@@ -592,6 +592,7 @@ export default function FileExplorerView() {
 
     const formData = new FormData();
     formData.append('file', file);
+    formData.append('parentPath', currentPath);
     formData.append('targetDir', currentPath);
 
     setUploading(true);

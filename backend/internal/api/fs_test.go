@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -194,5 +195,39 @@ func TestFSHandler_Mutations(t *testing.T) {
 
 	if rootDelW.Code != http.StatusForbidden {
 		t.Errorf("Expected 403 Forbidden when deleting /home root, got %d", rootDelW.Code)
+	}
+
+	// 6. Upload file using targetDir parameter
+	var b1 bytes.Buffer
+	w1 := multipart.NewWriter(&b1)
+	_ = w1.WriteField("targetDir", "/home")
+	part1, _ := w1.CreateFormFile("file", "upload1.txt")
+	_, _ = part1.Write([]byte("upload via targetDir"))
+	_ = w1.Close()
+
+	uploadReq1 := httptest.NewRequest("POST", "/api/fs/upload", &b1).WithContext(createTestContext(models.RoleAdmin))
+	uploadReq1.Header.Set("Content-Type", w1.FormDataContentType())
+	uploadW1 := httptest.NewRecorder()
+	handler.UploadFile(uploadW1, uploadReq1)
+
+	if uploadW1.Code != http.StatusOK {
+		t.Fatalf("Expected 200 OK for upload via targetDir, got %d: %s", uploadW1.Code, uploadW1.Body.String())
+	}
+
+	// 7. Upload file using parentPath parameter
+	var b2 bytes.Buffer
+	w2 := multipart.NewWriter(&b2)
+	_ = w2.WriteField("parentPath", "/home")
+	part2, _ := w2.CreateFormFile("file", "upload2.txt")
+	_, _ = part2.Write([]byte("upload via parentPath"))
+	_ = w2.Close()
+
+	uploadReq2 := httptest.NewRequest("POST", "/api/fs/upload", &b2).WithContext(createTestContext(models.RoleAdmin))
+	uploadReq2.Header.Set("Content-Type", w2.FormDataContentType())
+	uploadW2 := httptest.NewRecorder()
+	handler.UploadFile(uploadW2, uploadReq2)
+
+	if uploadW2.Code != http.StatusOK {
+		t.Fatalf("Expected 200 OK for upload via parentPath, got %d: %s", uploadW2.Code, uploadW2.Body.String())
 	}
 }

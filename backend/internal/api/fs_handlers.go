@@ -592,6 +592,12 @@ func (h *FSHandler) UploadFile(w http.ResponseWriter, r *http.Request) {
 
 	parentPath := strings.TrimSpace(r.FormValue("parentPath"))
 	if parentPath == "" {
+		parentPath = strings.TrimSpace(r.FormValue("targetDir"))
+	}
+	if parentPath == "" {
+		parentPath = strings.TrimSpace(r.FormValue("path"))
+	}
+	if parentPath == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "parentPath parameter is required"})
 		return
 	}
