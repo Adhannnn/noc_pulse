@@ -182,6 +182,11 @@ func main() {
 		protected.Get("/api/fs/read", fsHandler.ReadFileContent)
 		protected.Get("/api/fs/raw", fsHandler.StreamRawFile)
 		protected.Get("/api/fs/download", fsHandler.DownloadFile)
+		protected.Post("/api/fs/create", fsHandler.CreateItem)
+		protected.Post("/api/fs/upload", fsHandler.UploadFile)
+		protected.Post("/api/fs/rename", fsHandler.RenameItem)
+		protected.Delete("/api/fs/delete", fsHandler.DeleteItem)
+		protected.Post("/api/fs/delete", fsHandler.DeleteItem)
 	})
 
 	server := &http.Server{
