@@ -107,6 +107,7 @@ func main() {
 	dockerHandler := api.NewDockerHandler(dockerSvc)
 	miscHandler := api.NewMiscHandler(store, alertDispatcher)
 	publicHandler := api.NewPublicHandler(store)
+	fsHandler := api.NewFSHandler(cfg.HostRoot)
 
 	// WebSocket endpoint
 	r.HandleFunc("/ws", wsHub.ServeWS)
@@ -175,6 +176,11 @@ func main() {
 		protected.Post("/api/alerts/test-direct", miscHandler.TestDirectAlert)
 		protected.Get("/api/alerts/thresholds", miscHandler.GetAlertThresholds)
 		protected.Put("/api/alerts/thresholds", miscHandler.UpdateAlertThresholds)
+
+		// Linux Host File Explorer
+		protected.Get("/api/fs/explore", fsHandler.ExploreDirectory)
+		protected.Get("/api/fs/read", fsHandler.ReadFileContent)
+		protected.Get("/api/fs/download", fsHandler.DownloadFile)
 	})
 
 	server := &http.Server{

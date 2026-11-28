@@ -19,6 +19,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Activity,
+  FolderTree,
 } from 'lucide-react';
 
 export type NOCNavSection =
@@ -27,6 +28,7 @@ export type NOCNavSection =
   | 'DATABASES'
   | 'DOCKER'
   | 'PROCESSES'
+  | 'FILES'
   | 'INCIDENTS'
   | 'ALERTS'
   | 'USERS'
@@ -96,6 +98,14 @@ const NAV_CATEGORIES: NavCategory[] = [
         label: 'Process Explorer',
         icon: Activity,
         iconColor: 'text-rose-400',
+      },
+      {
+        id: 'FILES',
+        href: '/files',
+        label: 'File Explorer',
+        icon: FolderTree,
+        iconColor: 'text-amber-400',
+        adminOnly: true,
       },
       {
         id: 'SSH',
